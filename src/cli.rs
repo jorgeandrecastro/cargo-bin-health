@@ -42,6 +42,9 @@ pub struct Cli {
     /// Rust target triples are shared with other Cortex-M devices.
     #[arg(long, value_enum, default_value = "auto")]
     pub memory_profile: MemoryProfileArg,
+    /// Load a custom memory profile from a .toml or .json file instead of a built-in one.
+    #[arg(long, value_name = "PATH", conflicts_with = "memory_profile")]
+    pub memory_profile_file: Option<PathBuf>,
     /// Package to inspect.
     #[arg(long, short = 'p')]
     pub package: Option<String>,

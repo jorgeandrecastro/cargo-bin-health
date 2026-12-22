@@ -1,7 +1,9 @@
 use crate::{cli::MemoryProfileArg, memory_x::MemoryRegions};
-use serde::Serialize;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, path::Path};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryClass {
     Flash,
@@ -10,41 +12,126 @@ pub enum MemoryClass {
     Unknown,
 }
 
-#[derive(Debug, Clone, Serialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryWindow {
     pub name: String,
     pub start: u64,
     pub end: u64,
     pub class: MemoryClass,
+    #[serde(default)]
     pub pool_id: Option<String>,
     /// False for address mirrors whose physical alias transform is not modeled.
+    #[serde(default = "default_true")]
     pub supported_for_capacity: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryPoolSpec {
     pub id: String,
+    #[serde(default)]
     pub label: String,
     /// Fixed hardware capacity, when the target datasheet defines one.
+    #[serde(default)]
     pub fixed_capacity_bytes: Option<u64>,
     /// Linker regions that contribute to the pool capacity.
+    #[serde(default)]
     pub capacity_regions: Vec<String>,
     /// Linker regions whose allocated sections consume this pool.
     /// This differs from capacity_regions on targets such as ESP32-C3.
+    #[serde(default)]
     pub usage_regions: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryProfile {
     pub id: String,
+    #[serde(default)]
     pub display_name: String,
+    #[serde(default)]
     pub description: String,
+    #[serde(default)]
     pub windows: Vec<MemoryWindow>,
+    #[serde(default)]
     pub ram_pools: Vec<MemoryPoolSpec>,
     /// Linker-region names used to determine Flash capacity. Capacity is the
     /// largest declared window, not the sum of address aliases.
+    #[serde(default)]
     pub flash_capacity_regions: Vec<String>,
+    #[serde(default)]
     pub notes: Vec<String>,
+}
+
+impl MemoryProfile {
+    /// Load a user-defined profile from a `.toml` or `.json` file (chosen
+    /// by extension). A JSON profile can be copied from the `profile`
+    /// object of a `--json` report and edited.
+    pub fn load_from_file(path: &Path) -> Result<Self> {
+        let content = std::fs::read_to_string(path)
+            .with_context(|| format!("reading memory profile from {}", path.display()))?;
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let mut profile: Self = match extension.as_str() {
+            "toml" => toml::from_str(&content)
+                .with_context(|| format!("parsing TOML memory profile at {}", path.display()))?,
+            "json" => serde_json::from_str(&content)
+                .with_context(|| format!("parsing JSON memory profile at {}", path.display()))?,
+            other => bail!(
+                "unsupported memory profile extension '.{other}' at {} (expected .toml or .json)",
+                path.display()
+            ),
+        };
+        profile
+            .validate()
+            .with_context(|| format!("invalid memory profile at {}", path.display()))?;
+        Ok(profile)
+    }
+
+    /// Validate a profile and fill in display fallbacks (empty display
+    /// name / pool label fall back to the id).
+    pub fn validate(&mut self) -> Result<()> {
+        if self.id.trim().is_empty() {
+            bail!("profile id must not be empty");
+        }
+        if self.display_name.trim().is_empty() {
+            self.display_name = self.id.clone();
+        }
+
+        let mut window_names = HashSet::new();
+        for window in &self.windows {
+            if window.end <= window.start {
+                bail!(
+                    "window '{}' has end {:#x} not greater than start {:#x}",
+                    window.name,
+                    window.end,
+                    window.start
+                );
+            }
+            if !window_names.insert(window.name.clone()) {
+                bail!("duplicate window name '{}'", window.name);
+            }
+        }
+
+        let mut pool_ids = HashSet::new();
+        for pool in &mut self.ram_pools {
+            if pool.id.trim().is_empty() {
+                bail!("RAM pool id must not be empty");
+            }
+            if !pool_ids.insert(pool.id.clone()) {
+                bail!("duplicate RAM pool id '{}'", pool.id);
+            }
+            if pool.label.trim().is_empty() {
+                pool.label = pool.id.clone();
+            }
+        }
+        Ok(())
+    }
 }
 
 impl MemoryWindow {
@@ -104,18 +191,34 @@ impl MemoryProfile {
     }
 
     /// Applies address-level bank selection when a linker declares one broad
-    /// RAM region spanning several physical RP2350 SRAM bank windows.
+    /// RAM region spanning several physical bank windows (for example a
+    /// single 520 KiB RAM region over the RP2350 SRAM banks), and routes
+    /// linker regions into the pool of the profile window containing them.
+    /// The latter keeps custom profiles from growing a duplicate generic
+    /// `ram:<REGION>` pool next to their declared pool.
     pub fn classify_linker_region_at(
         &self,
         name: &str,
         address: u64,
-        size: u64,
+        _size: u64,
     ) -> Option<(MemoryClass, String)> {
-        if matches!(self.id.as_str(), "rp2040" | "rp2350")
-            && generic_region_class(name) == Some(MemoryClass::Ram)
-            && let Some(window) = self.find_window(address, size)
-        {
-            return Some((window.class, window.pool_id.clone().unwrap_or_default()));
+        if generic_region_class(name) == Some(MemoryClass::Ram) {
+            // Route by the smallest RAM window containing the start
+            // address. Whole-region containment is too strict here: a
+            // linker region may legitimately extend past a profile
+            // window (per-section byte splitting still uses overlaps).
+            let window = self
+                .windows
+                .iter()
+                .filter(|window| {
+                    window.class == MemoryClass::Ram
+                        && address >= window.start
+                        && address < window.end
+                })
+                .min_by_key(|window| window.end.saturating_sub(window.start));
+            if let Some(window) = window {
+                return Some((window.class, window.pool_id.clone().unwrap_or_default()));
+            }
         }
         self.classify_linker_region(name)
     }
@@ -495,6 +598,126 @@ mod tests {
             generic_region_class("REGION_RODATA"),
             Some(MemoryClass::Flash)
         );
+    }
+
+    fn write_profile_file(dir: &std::path::Path, name: &str, content: &str) -> std::path::PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    #[test]
+    fn loads_custom_toml_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = write_profile_file(
+            temp.path(),
+            "stm32f407.toml",
+            r#"
+id = "stm32f407-custom"
+display_name = "STM32F407 (custom)"
+flash_capacity_regions = ["FLASH"]
+
+[[windows]]
+name = "FLASH"
+start = 0x0800_0000
+end = 0x0810_0000
+class = "flash"
+pool_id = "external_flash"
+
+[[windows]]
+name = "RAM"
+start = 0x2000_0000
+end = 0x2002_0000
+class = "ram"
+pool_id = "stm32f407_sram"
+
+[[ram_pools]]
+id = "stm32f407_sram"
+fixed_capacity_bytes = 131072
+capacity_regions = ["RAM"]
+usage_regions = ["RAM"]
+"#,
+        );
+        let profile = MemoryProfile::load_from_file(&path).unwrap();
+        assert_eq!(profile.id, "stm32f407-custom");
+        assert_eq!(profile.display_name, "STM32F407 (custom)");
+        assert_eq!(profile.windows.len(), 2);
+        assert_eq!(profile.windows[0].start, 0x0800_0000);
+        assert_eq!(profile.windows[0].class, MemoryClass::Flash);
+        assert!(profile.windows[0].supported_for_capacity);
+        assert_eq!(
+            profile.windows[1].pool_id.as_deref(),
+            Some("stm32f407_sram")
+        );
+        assert_eq!(profile.ram_pools.len(), 1);
+        assert_eq!(profile.ram_pools[0].fixed_capacity_bytes, Some(131072));
+        // Empty label falls back to the pool id during validation.
+        assert_eq!(profile.ram_pools[0].label, "stm32f407_sram");
+    }
+
+    #[test]
+    fn loads_custom_json_profile_with_defaults() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = write_profile_file(
+            temp.path(),
+            "custom.json",
+            r#"{
+                "id": "my-chip",
+                "windows": [
+                    {"name": "RAM", "start": 536870912, "end": 537133056, "class": "ram", "pool_id": "main_sram"}
+                ],
+                "ram_pools": [
+                    {"id": "main_sram", "fixed_capacity_bytes": 262144, "capacity_regions": ["RAM"], "usage_regions": ["RAM"]}
+                ],
+                "flash_capacity_regions": ["FLASH"]
+            }"#,
+        );
+        let profile = MemoryProfile::load_from_file(&path).unwrap();
+        assert_eq!(profile.id, "my-chip");
+        assert_eq!(profile.display_name, "my-chip");
+        assert_eq!(profile.windows[0].start, 0x2000_0000);
+        assert_eq!(profile.windows[0].end, 0x2004_0000);
+        assert!(profile.windows[0].supported_for_capacity);
+    }
+
+    #[test]
+    fn custom_profile_rejects_invalid_definitions() {
+        let temp = tempfile::tempdir().unwrap();
+
+        let bad_window = write_profile_file(
+            temp.path(),
+            "bad-window.toml",
+            r#"
+id = "bad"
+[[windows]]
+name = "RAM"
+start = 0x2000_0000
+end = 0x2000_0000
+class = "ram"
+"#,
+        );
+        assert!(MemoryProfile::load_from_file(&bad_window).is_err());
+
+        let dup_pool = write_profile_file(
+            temp.path(),
+            "dup-pool.toml",
+            r#"
+id = "dup"
+[[ram_pools]]
+id = "sram"
+[[ram_pools]]
+id = "sram"
+"#,
+        );
+        assert!(MemoryProfile::load_from_file(&dup_pool).is_err());
+
+        let empty_id = write_profile_file(temp.path(), "empty.json", r#"{"id": " "}"#);
+        assert!(MemoryProfile::load_from_file(&empty_id).is_err());
+
+        let wrong_ext = write_profile_file(temp.path(), "profile.txt", "id = \"x\"\n");
+        assert!(MemoryProfile::load_from_file(&wrong_ext).is_err());
+
+        assert!(MemoryProfile::load_from_file(&temp.path().join("missing.toml")).is_err());
     }
 
     #[test]

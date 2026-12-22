@@ -18,7 +18,7 @@ Version 0.6.0 provides explicit memory profiles for the **RP2040**, **RP2350** a
 - **Flash and RAM accounting** — estimate allocated memory from ELF sections and linker information.
 - **Function size analysis** — identify the largest functions when symbol information is available, and total function bytes per crate (`elf.symbols_by_crate` in JSON output, computed over all function symbols before the top-N truncation).
 - **Linker memory inspection** — parse linker memory regions and report their capacities and utilization.
-- **Target memory profiles** — use explicit memory models for the RP2350 and ESP32-C3.
+- **Target memory profiles** — use explicit memory models for the RP2350 and ESP32-C3, or load your own profile from a TOML/JSON file with `--memory-profile-file`.
 - **Memory alias handling** — account for shared physical memory exposed through multiple linker regions.
 - **Cargo metadata inspection** — inspect packages, targets, features, and dependencies.
 - **Dependency diagnostics** — identify duplicate dependency versions.
@@ -135,6 +135,7 @@ JSON output is intended for CI pipelines, scripts, dashboards, and other automat
 | `--no-build` | Analyze an existing binary without building |
 | `--binary PATH` | Explicit path to the ELF binary |
 | `--memory-profile NAME` | Select a target memory profile (`rp2350`, `esp32c3`) |
+| `--memory-profile-file PATH` | Load a custom memory profile from a `.toml` or `.json` file (conflicts with `--memory-profile`) |
 | `--top N` | Display the N largest functions |
 | `--max-flash-pct N` | Set the maximum Flash utilization percentage |
 | `--max-ram-pct N` | Set the maximum RAM utilization percentage |
@@ -321,6 +322,44 @@ When a RAM threshold is configured, the CI check uses the highest utilization am
 
 This prevents a heavily used memory pool from being hidden by the aggregate capacity of unrelated pools.
 
+### Custom memory profiles
+
+Targets without a built-in profile can be described in a `.toml` or `.json` file and loaded with `--memory-profile-file` (which conflicts with `--memory-profile`). A JSON profile can be copied from the `profile` object of a `--json` report and edited. Files are selected by extension (`.toml` / `.json`) and validated on load: the profile and pool ids must be non-empty and unique, and every window must have `end > start`; an unreadable, unparsable, or invalid file is an error (exit 2), never a silent fallback.
+
+```toml
+# stm32f407.toml
+id = "stm32f407-custom"
+display_name = "STM32F407 (custom)"
+flash_capacity_regions = ["FLASH"]
+
+[[windows]]
+name = "FLASH"
+start = 0x0800_0000
+end = 0x0810_0000
+class = "flash"
+pool_id = "external_flash"
+
+[[windows]]
+name = "RAM"
+start = 0x2000_0000
+end = 0x2002_0000
+class = "ram"
+pool_id = "stm32f407_sram"
+
+[[ram_pools]]
+id = "stm32f407_sram"
+label = "STM32F407 main SRAM"
+fixed_capacity_bytes = 131072
+capacity_regions = ["RAM"]
+usage_regions = ["RAM"]
+```
+
+```bash
+cargo bin-health --memory-profile-file stm32f407.toml --no-build --binary target/thumbv7em-none-eabihf/release/firmware
+```
+
+`class` is one of `flash`, `ram`, `reserved`, `unknown`. `fixed_capacity_bytes` is optional; when omitted, pool capacity comes from the linker regions named in `capacity_regions`. Window/pool assignment is address-based: sections are attributed to the pool of the window containing them (splitting sections that span windows), and linker regions are routed to the pool of the smallest RAM window containing their origin. Linker regions with no matching window or pool still appear as their own `ram:<REGION>` pools, as with the Cortex-M/generic profiles.
+
 ## Dependency and build diagnostics
 
 `cargo-bin-health` also inspects Cargo metadata to provide context about the analyzed project.
@@ -356,6 +395,11 @@ The tool has several deliberate limitations:
 Memory estimates are not a substitute for linker map files, hardware documentation, runtime stack/heap instrumentation, or verification of the final flashed image.
 
 ## Version history
+
+### Unreleased
+
+- Added `--memory-profile-file PATH` for user-defined memory profiles in TOML or JSON, with validation (non-empty unique ids, window `end > start`); invalid files fail with exit 2 instead of falling back silently.
+- Linker-region pool routing now uses the smallest profile RAM window containing the region origin for every profile (previously only RP2040/RP2350), preventing duplicate generic pools next to custom profile pools.
 
 ### v0.6.0
 

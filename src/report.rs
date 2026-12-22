@@ -284,6 +284,7 @@ mod tests {
             profile: None,
             target: None,
             memory_profile: MemoryProfileArg::Auto,
+            memory_profile_file: None,
             package: None,
             bin: None,
             example: None,

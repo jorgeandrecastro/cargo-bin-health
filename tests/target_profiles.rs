@@ -176,6 +176,65 @@ fn generic_profile_classifies_region_stack_from_the_linker_map() {
 }
 
 #[test]
+fn custom_file_profile_drives_accounting() {
+    use cargo_bin_health::memory_profiles::MemoryProfile;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("stm32f407.toml");
+    std::fs::write(
+        &path,
+        r#"
+id = "stm32f407-custom"
+flash_capacity_regions = ["FLASH"]
+
+[[windows]]
+name = "FLASH"
+start = 0x0800_0000
+end = 0x0810_0000
+class = "flash"
+pool_id = "external_flash"
+
+[[windows]]
+name = "RAM"
+start = 0x2000_0000
+end = 0x2002_0000
+class = "ram"
+pool_id = "stm32f407_sram"
+
+[[ram_pools]]
+id = "stm32f407_sram"
+fixed_capacity_bytes = 131072
+capacity_regions = ["RAM"]
+usage_regions = ["RAM"]
+"#,
+    )
+    .unwrap();
+    let profile = MemoryProfile::load_from_file(&path).unwrap();
+
+    let linker = parse_memory_x(
+        "MEMORY {\nFLASH : ORIGIN = 0x08000000, LENGTH = 1M\nRAM : ORIGIN = 0x20000000, LENGTH = 256K\n}",
+    );
+    let elf = elf_with_sections(vec![
+        section(".text", 0x0800_0000, 50_000, 50_000, false),
+        section(".data", 0x2000_0000, 2_000, 2_000, true),
+        section(".bss", 0x2000_07d0, 4_000, 0, true),
+    ]);
+    let report = analyze(&elf, &profile, Some(&linker));
+
+    assert_eq!(report.profile_id, "stm32f407-custom");
+    assert_eq!(report.ram_capacity_bytes, Some(128 * 1024));
+    assert_eq!(report.ram_used_bytes, 6_000);
+    assert_eq!(report.unclassified_ram_bytes, 0);
+    assert_eq!(report.flash_capacity_bytes, Some(1024 * 1024));
+    assert!(
+        report
+            .ram_pools
+            .iter()
+            .any(|pool| pool.id == "stm32f407_sram" && pool.used_bytes == 6_000)
+    );
+}
+
+#[test]
 fn esp32c3_uses_one_budget_for_iram_dram_and_dram2() {
     let linker = parse_memory_x(include_str!("fixtures/esp32c3-memory.x"));
     let profile = resolve_profile(

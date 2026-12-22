@@ -26,11 +26,15 @@ fn run() -> Result<()> {
         context.metadata.target_directory.as_std_path(),
         &context.binary,
     );
-    let profile = memory_profiles::resolve_profile(
-        cli.memory_profile,
-        cli.target.as_deref(),
-        linker_map.as_ref(),
-    );
+    let profile = match &cli.memory_profile_file {
+        Some(path) => memory_profiles::MemoryProfile::load_from_file(path)
+            .context("loading custom memory profile failed")?,
+        None => memory_profiles::resolve_profile(
+            cli.memory_profile,
+            cli.target.as_deref(),
+            linker_map.as_ref(),
+        ),
+    };
     let elf_report = elf::inspect(&context.binary, cli.top).context("ELF inspection failed")?;
     let memory_accounting = accounting::analyze(&elf_report, &profile, linker_map.as_ref());
     let diagnostics = health::analyze(&context, &elf_report);
