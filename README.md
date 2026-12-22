@@ -10,7 +10,7 @@ It analyzes ELF binaries to estimate Flash and RAM allocation, inspect linker me
 
 It is designed for embedded Rust projects where binary size, memory allocation, and linker configuration are important engineering constraints.
 
-Version 0.5.0 provides explicit memory profiles for the **RP2040**, **RP2350** and **ESP32-C3**, linker-aware memory accounting, CI thresholds, baseline-based size regression checks, and machine-readable JSON reports.
+Version 0.6.0 provides explicit memory profiles for the **RP2040**, **RP2350** and **ESP32-C3**, linker-aware memory accounting, CI thresholds, baseline-based size regression checks, per-crate function-size totals, and machine-readable JSON reports.
 
 ## Features
 
@@ -357,9 +357,11 @@ Memory estimates are not a substitute for linker map files, hardware documentati
 
 ## Version history
 
-### Unreleased
+### v0.6.0
 
-- Added per-crate function-size totals (`symbols_by_crate` in JSON, "Symbols by crate" in human output), aggregated over all function symbols. Attribution is heuristic: the first path segment of the demangled name.
+**Per-crate function-size attribution.**
+
+- Added per-crate function-size totals (`elf.symbols_by_crate` in JSON output, "Symbols by crate" section in human output), aggregated over all function symbols before the top-N truncation, sorted by total bytes. Attribution is heuristic: the first path segment of the demangled name, with the demangler's crate hash suffix stripped.
 
 ### v0.5.0
 
