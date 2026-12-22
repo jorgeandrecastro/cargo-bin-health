@@ -4,7 +4,7 @@ All notable changes to `cargo-bin-health` are recorded in this file.
 Entries are grouped under `Added:`, `Changed:` and `Fixed:` headings,
 and each entry is written as a `Label: description` line.
 
-## [0.7.0]: Unreleased
+## [0.7.0]: 2026-12-22
 
 ### Added:
 
