@@ -10,7 +10,7 @@ It analyzes ELF binaries to estimate Flash and RAM allocation, inspect linker me
 
 It is designed for embedded Rust projects where binary size, memory allocation, and linker configuration are important engineering constraints.
 
-Version 0.4.1 provides explicit memory profiles for the **RP2040**, **RP2350** and **ESP32-C3**, linker-aware memory accounting, CI thresholds, and machine-readable JSON reports.
+Version 0.5.0 provides explicit memory profiles for the **RP2040**, **RP2350** and **ESP32-C3**, linker-aware memory accounting, CI thresholds, baseline-based size regression checks, and machine-readable JSON reports.
 
 ## Features
 
@@ -355,6 +355,15 @@ The tool has several deliberate limitations:
 Memory estimates are not a substitute for linker map files, hardware documentation, runtime stack/heap instrumentation, or verification of the final flashed image.
 
 ## Version history
+
+### v0.5.0
+
+**Binary size regression tracking.**
+
+- Added `--save-baseline PATH`, which records total Flash, total RAM, per-RAM-pool usage, and top function symbols as a deterministic JSON file (no timestamps or absolute paths, suitable for committing to version control).
+- Added `--baseline PATH` with `--baseline-tolerance-pct N` (default `0`): a later build exits with status 1 when any tracked metric grew by strictly more than the tolerance; any growth from a zero baseline counts. Symbols that merely drop out of the top list are noted, not failed.
+- The comparison is reported in human output and under `baseline_comparison` in `--json` output. A missing or unsupported-version baseline file fails closed with exit status 2.
+- Updated the yanked `serde 1.0.229` pin in `Cargo.lock` to `1.0.230`.
 
 ### v0.4.1
 
