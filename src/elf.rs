@@ -69,9 +69,19 @@ fn segment_for_section<'a>(
 ) -> Option<(usize, &'a program_header::ProgramHeader)> {
     segments.iter().enumerate().find(|(_, segment)| {
         segment.p_type == program_header::PT_LOAD
-            && contains_range(segment.p_vaddr, segment.p_memsz, section.sh_addr, section.sh_size)
+            && contains_range(
+                segment.p_vaddr,
+                segment.p_memsz,
+                section.sh_addr,
+                section.sh_size,
+            )
             && (section_is_nobits
-                || contains_range(segment.p_offset, segment.p_filesz, section.sh_offset, section.sh_size))
+                || contains_range(
+                    segment.p_offset,
+                    segment.p_filesz,
+                    section.sh_offset,
+                    section.sh_size,
+                ))
     })
 }
 
@@ -99,7 +109,11 @@ fn inspect_sections(elf: &Elf) -> Vec<SectionUsage> {
         .iter()
         .enumerate()
         .filter_map(|(index, section)| {
-            let name = elf.shdr_strtab.get_at(section.sh_name).unwrap_or("<unknown>").to_string();
+            let name = elf
+                .shdr_strtab
+                .get_at(section.sh_name)
+                .unwrap_or("<unknown>")
+                .to_string();
             let allocated = section.sh_flags & section_header::SHF_ALLOC as u64 != 0;
             if !allocated || section.sh_size == 0 {
                 return None;
@@ -109,7 +123,9 @@ fn inspect_sections(elf: &Elf) -> Vec<SectionUsage> {
             let segment = segment_for_section(section, &elf.program_headers, is_nobits);
             let segment_index = segment.map(|(segment_index, _)| segment_index);
             let lma = segment.and_then(|(_, header)| {
-                header.p_paddr.checked_add(section.sh_addr.checked_sub(header.p_vaddr)?)
+                header
+                    .p_paddr
+                    .checked_add(section.sh_addr.checked_sub(header.p_vaddr)?)
             });
             let file_size = if is_nobits { 0 } else { section.sh_size };
 
@@ -171,7 +187,9 @@ fn inspect_symbols(elf: &Elf, top: usize) -> Vec<SymbolUsage> {
     }
 
     symbols.sort_by(|left, right| {
-        right.size.cmp(&left.size)
+        right
+            .size
+            .cmp(&left.size)
             .then_with(|| left.address.cmp(&right.address))
             .then_with(|| left.name.cmp(&right.name))
     });
@@ -181,7 +199,8 @@ fn inspect_symbols(elf: &Elf, top: usize) -> Vec<SymbolUsage> {
 
 pub fn inspect(path: &Path, top: usize) -> Result<ElfReport> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let elf = Elf::parse(&bytes).with_context(|| format!("invalid ELF file: {}", path.display()))?;
+    let elf =
+        Elf::parse(&bytes).with_context(|| format!("invalid ELF file: {}", path.display()))?;
 
     Ok(ElfReport {
         path: path.display().to_string(),

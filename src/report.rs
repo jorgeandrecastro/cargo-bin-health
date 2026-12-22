@@ -63,12 +63,25 @@ pub fn render(report: &Report, cli: &Cli) -> Result<()> {
     println!(
         "ELF      : machine={} class={} entry={:#x}",
         report.elf.machine,
-        if report.elf.elf_class == goblin::elf::header::ELFCLASS64 { "ELF64" } else { "ELF32" },
+        if report.elf.elf_class == goblin::elf::header::ELFCLASS64 {
+            "ELF64"
+        } else {
+            "ELF32"
+        },
         report.elf.entry
     );
-    println!("Profile  : {} ({})", report.profile.display_name, report.profile.id);
-    println!("Flash    : {} bytes linked", report.accounting.flash_used_bytes);
-    println!("RAM      : {} bytes allocated", report.accounting.ram_used_bytes);
+    println!(
+        "Profile  : {} ({})",
+        report.profile.display_name, report.profile.id
+    );
+    println!(
+        "Flash    : {} bytes linked",
+        report.accounting.flash_used_bytes
+    );
+    println!(
+        "RAM      : {} bytes allocated",
+        report.accounting.ram_used_bytes
+    );
 
     print_capacity(
         "FLASH",
@@ -93,9 +106,18 @@ pub fn render(report: &Report, cli: &Cli) -> Result<()> {
     if !report.accounting.regions.is_empty() {
         println!("\nLinker regions:");
         for region in &report.accounting.regions {
-            let origin = region.origin.map(|value| format!("{value:#010x}")).unwrap_or_else(|| "unknown".into());
-            let capacity = region.length.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into());
-            let pct = region.utilization_pct.map(|value| format!("{value:.1}%")).unwrap_or_else(|| "n/a".into());
+            let origin = region
+                .origin
+                .map(|value| format!("{value:#010x}"))
+                .unwrap_or_else(|| "unknown".into());
+            let capacity = region
+                .length
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "unknown".into());
+            let pct = region
+                .utilization_pct
+                .map(|value| format!("{value:.1}%"))
+                .unwrap_or_else(|| "n/a".into());
             println!(
                 "  {:<14} {:<8?} origin={} used={} B / {} B ({})",
                 region.name, region.class, origin, region.used_bytes, capacity, pct
@@ -103,7 +125,11 @@ pub fn render(report: &Report, cli: &Cli) -> Result<()> {
         }
     }
 
-    if let Some(source) = report.memory_map.as_ref().and_then(|map| map.source.as_ref()) {
+    if let Some(source) = report
+        .memory_map
+        .as_ref()
+        .and_then(|map| map.source.as_ref())
+    {
         println!("\nLinker map: {source}");
     } else {
         println!("\nLinker map: not found; profile defaults are used where available");
@@ -141,8 +167,14 @@ pub fn render(report: &Report, cli: &Cli) -> Result<()> {
 }
 
 fn print_pool(pool: &PoolUsage) {
-    let capacity = pool.capacity_bytes.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into());
-    let pct = pool.utilization_pct.map(|value| format!("{value:.1}%")).unwrap_or_else(|| "n/a".into());
+    let capacity = pool
+        .capacity_bytes
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "unknown".into());
+    let pct = pool
+        .utilization_pct
+        .map(|value| format!("{value:.1}%"))
+        .unwrap_or_else(|| "n/a".into());
     println!(
         "  {:<28} used={:>9} / {:>9} B ({}) regions={}",
         pool.label,
@@ -155,7 +187,9 @@ fn print_pool(pool: &PoolUsage) {
 
 fn print_capacity(label: &str, used: u64, total: Option<u64>, percentage: Option<f64>) {
     let Some(total) = total.filter(|value| *value > 0) else {
-        println!("{label:<7}: capacity unavailable (provide a linker MEMORY region or select a supported profile)");
+        println!(
+            "{label:<7}: capacity unavailable (provide a linker MEMORY region or select a supported profile)"
+        );
         return;
     };
     let pct = percentage.unwrap_or_else(|| used as f64 * 100.0 / total as f64);
@@ -173,13 +207,19 @@ pub fn thresholds_exceeded(report: &Report, cli: &Cli) -> bool {
     let flash_failed = cli.max_flash_pct.is_some_and(|limit| {
         !limit.is_finite()
             || !(0.0..=100.0).contains(&limit)
-            || report.accounting.flash_utilization_pct.is_none_or(|used| used > limit)
+            || report
+                .accounting
+                .flash_utilization_pct
+                .is_none_or(|used| used > limit)
     });
     let ram_failed = cli.max_ram_pct.is_some_and(|limit| {
         !limit.is_finite()
             || !(0.0..=100.0).contains(&limit)
             || !report.accounting.ram_capacity_complete
-            || report.accounting.worst_ram_pool_pct.is_none_or(|used| used > limit)
+            || report
+                .accounting
+                .worst_ram_pool_pct
+                .is_none_or(|used| used > limit)
     });
     flash_failed || ram_failed
 }

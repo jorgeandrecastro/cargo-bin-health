@@ -1,15 +1,8 @@
 use anyhow::{Context, Result};
-use clap::Parser;
 use cargo_bin_health::{
-    accounting,
-    cargo_info,
-    cli::Cli,
-    elf,
-    health,
-    memory_profiles,
-    memory_x,
-    report,
+    accounting, cargo_info, cli::Cli, elf, health, memory_profiles, memory_x, report,
 };
+use clap::Parser;
 
 fn main() {
     if let Err(error) = run() {

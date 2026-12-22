@@ -158,7 +158,10 @@ fn eval_num(input: &str) -> Option<u64> {
         _ => (compact.as_str(), 1u64),
     };
 
-    let value = if let Some(hex) = number.strip_prefix("0x").or_else(|| number.strip_prefix("0X")) {
+    let value = if let Some(hex) = number
+        .strip_prefix("0x")
+        .or_else(|| number.strip_prefix("0X"))
+    {
         u64::from_str_radix(hex, 16).ok()?
     } else {
         number.parse::<u64>().ok()?
@@ -281,7 +284,10 @@ fn is_flash_name(name: &str) -> bool {
 fn is_ram_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     upper.contains("RAM")
-        || matches!(upper.as_str(), "SRAM" | "IRAM" | "DRAM" | "RTC_FAST" | "RTC_SLOW" | "DTCM" | "ITCM" | "CCM")
+        || matches!(
+            upper.as_str(),
+            "SRAM" | "IRAM" | "DRAM" | "RTC_FAST" | "RTC_SLOW" | "DTCM" | "ITCM" | "CCM"
+        )
 }
 
 pub fn parse_memory_x(input: &str) -> MemoryRegions {
@@ -312,7 +318,9 @@ pub fn parse_memory_x(input: &str) -> MemoryRegions {
         let origin = parse_assignment(attributes, "ORIGIN", &result.regions);
         let length = parse_assignment(attributes, "LENGTH", &result.regions)
             .or_else(|| parse_assignment(attributes, "len", &result.regions));
-        let end = origin.zip(length).and_then(|(origin, length)| origin.checked_add(length));
+        let end = origin
+            .zip(length)
+            .and_then(|(origin, length)| origin.checked_add(length));
 
         if let Some(length) = length {
             if is_flash_name(name) {
@@ -384,9 +392,7 @@ pub fn find_and_parse(
             && path_has_component(path, std::ffi::OsStr::new("out"))
             && path_has_component(path, profile)
     });
-    generated.sort_by_key(|path| {
-        !(triple.is_some_and(|value| path_has_component(path, value)))
-    });
+    generated.sort_by_key(|path| !(triple.is_some_and(|value| path_has_component(path, value))));
 
     let mut candidates = generated;
     candidates.extend([
@@ -457,12 +463,25 @@ mod tests {
         let release = target.join(triple).join("release/build/hal-release/out");
         fs::create_dir_all(&debug).unwrap();
         fs::create_dir_all(&release).unwrap();
-        fs::write(debug.join("memory.x"), "MEMORY { RAM : ORIGIN=0x2000, LENGTH=4K }").unwrap();
-        fs::write(release.join("memory.x"), "MEMORY { RAM : ORIGIN=0x2000, LENGTH=8K }").unwrap();
+        fs::write(
+            debug.join("memory.x"),
+            "MEMORY { RAM : ORIGIN=0x2000, LENGTH=4K }",
+        )
+        .unwrap();
+        fs::write(
+            release.join("memory.x"),
+            "MEMORY { RAM : ORIGIN=0x2000, LENGTH=8K }",
+        )
+        .unwrap();
 
         let binary = target.join(triple).join("release/firmware");
         let found = find_and_parse(temp.path(), temp.path(), &target, &binary).unwrap();
-        assert!(found.source.unwrap().contains("release/build/hal-release/out/memory.x"));
+        assert!(
+            found
+                .source
+                .unwrap()
+                .contains("release/build/hal-release/out/memory.x")
+        );
         assert_eq!(found.ram_bytes, Some(8 * 1024));
     }
 
@@ -475,12 +494,25 @@ mod tests {
         let release = target.join(triple).join("release/build/hal-release/out");
         fs::create_dir_all(&debug).unwrap();
         fs::create_dir_all(&release).unwrap();
-        fs::write(debug.join("memory.x"), "MEMORY { RAM : ORIGIN=0x2000, LENGTH=4K }").unwrap();
-        fs::write(release.join("memory.x"), "MEMORY { RAM : ORIGIN=0x2000, LENGTH=8K }").unwrap();
+        fs::write(
+            debug.join("memory.x"),
+            "MEMORY { RAM : ORIGIN=0x2000, LENGTH=4K }",
+        )
+        .unwrap();
+        fs::write(
+            release.join("memory.x"),
+            "MEMORY { RAM : ORIGIN=0x2000, LENGTH=8K }",
+        )
+        .unwrap();
 
         let binary = target.join(triple).join("debug/firmware");
         let found = find_and_parse(temp.path(), temp.path(), &target, &binary).unwrap();
-        assert!(found.source.unwrap().contains("debug/build/hal-debug/out/memory.x"));
+        assert!(
+            found
+                .source
+                .unwrap()
+                .contains("debug/build/hal-debug/out/memory.x")
+        );
         assert_eq!(found.ram_bytes, Some(4 * 1024));
     }
 }

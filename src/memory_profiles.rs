@@ -72,26 +72,18 @@ impl MemoryProfile {
                     Some((MemoryClass::Ram, "esp32c3_internal_sram".into()))
                 }
                 "RTC_FAST" => Some((MemoryClass::Ram, "esp32c3_rtc_fast".into())),
-                "IROM" | "DROM" | "FLASH" => {
-                    Some((MemoryClass::Flash, "external_flash".into()))
-                }
+                "IROM" | "DROM" | "FLASH" => Some((MemoryClass::Flash, "external_flash".into())),
                 "ICACHE" => Some((MemoryClass::Reserved, "icache_reserved".into())),
                 _ => None,
             },
             "rp2040" => match upper.as_str() {
-                "FLASH" | "XIP" | "ROM" => {
-                    Some((MemoryClass::Flash, "external_flash".into()))
-                }
+                "FLASH" | "XIP" | "ROM" => Some((MemoryClass::Flash, "external_flash".into())),
                 "RAM" | "SRAM" => Some((MemoryClass::Ram, "rp2040_sram".into())),
-                "USB_DPRAM" | "USB_DPRAM0" => {
-                    Some((MemoryClass::Ram, "rp2040_usb_dpram".into()))
-                }
+                "USB_DPRAM" | "USB_DPRAM0" => Some((MemoryClass::Ram, "rp2040_usb_dpram".into())),
                 _ => None,
             },
             "rp2350" => match upper.as_str() {
-                "FLASH" | "XIP" | "ROM" => {
-                    Some((MemoryClass::Flash, "external_flash".into()))
-                }
+                "FLASH" | "XIP" | "ROM" => Some((MemoryClass::Flash, "external_flash".into())),
                 "SRAM0_3" => Some((MemoryClass::Ram, "rp2350_sram0_3".into())),
                 "SRAM4_7" => Some((MemoryClass::Ram, "rp2350_sram4_7".into())),
                 "SRAM8" => Some((MemoryClass::Ram, "rp2350_sram8".into())),
@@ -129,21 +121,71 @@ impl MemoryProfile {
     }
 }
 
-fn generic_region_class(name: &str) -> Option<MemoryClass> {
+pub(crate) fn generic_region_class(name: &str) -> Option<MemoryClass> {
     let upper = name.to_ascii_uppercase();
     if upper.contains("CACHE") || upper.contains("RESERVED") {
         Some(MemoryClass::Reserved)
     } else if upper.contains("FLASH")
-        || matches!(upper.as_str(), "IROM" | "DROM" | "ROM" | "XIP")
+        || matches!(
+            upper.as_str(),
+            "IROM" | "DROM" | "ROM" | "XIP" | "REGION_TEXT" | "REGION_RODATA"
+        )
     {
+        // REGION_TEXT / REGION_RODATA are the Flash partitions declared by
+        // the RP2350 RISC-V linker script (rp2350-riscv-linker).
         Some(MemoryClass::Flash)
     } else if upper.contains("RAM")
-        || matches!(upper.as_str(), "SRAM" | "IRAM" | "DRAM" | "DTCM" | "ITCM" | "CCM")
+        || upper.contains("STACK")
+        || upper.contains("HEAP")
+        || upper.contains("BSS")
+        || matches!(
+            upper.as_str(),
+            "SRAM" | "IRAM" | "DRAM" | "DTCM" | "ITCM" | "CCM" | "REGION_DATA"
+        )
     {
+        // REGION_DATA / REGION_BSS / REGION_HEAP / REGION_STACK are the
+        // RAM partitions declared by the RP2350 RISC-V linker script.
         Some(MemoryClass::Ram)
     } else {
         None
     }
+}
+
+fn has_region_named(map: &MemoryRegions, name: &str) -> bool {
+    map.regions
+        .iter()
+        .any(|region| region.name.eq_ignore_ascii_case(name))
+}
+
+fn has_region_at(map: &MemoryRegions, origin: u64) -> bool {
+    map.regions
+        .iter()
+        .any(|region| region.origin == Some(origin))
+}
+
+/// RP2350 maps are recognizable without the target triple: its Rust
+/// triples (`thumbv8m.main-*`, `riscv32imac-*`) are shared with other
+/// chips, but SRAM8 starts at 0x2008_0000 and the main SRAM is 520 KiB.
+fn is_rp2350_map(map: &MemoryRegions) -> bool {
+    ["SRAM0_3", "SRAM4_7", "SRAM8", "SRAM9"]
+        .iter()
+        .any(|name| has_region_named(map, name))
+        || map
+            .regions
+            .iter()
+            .any(|region| region.origin == Some(0x2000_0000) && region.length == Some(520 * 1024))
+        || (has_region_at(map, 0x2008_0000)
+            && (has_region_at(map, 0x1000_0000) || has_region_at(map, 0x2000_0000)))
+}
+
+fn is_rp2040_map(map: &MemoryRegions) -> bool {
+    has_region_named(map, "USB_DPRAM")
+        || has_region_named(map, "USB_DPRAM0")
+        || (map
+            .regions
+            .iter()
+            .any(|region| region.origin == Some(0x2000_0000) && region.length == Some(264 * 1024))
+            && has_region_at(map, 0x1000_0000))
 }
 
 pub fn resolve_profile(
@@ -161,15 +203,21 @@ pub fn resolve_profile(
             let is_esp32c3_map = linker_map.is_some_and(|map| {
                 ["ICACHE", "IRAM", "DRAM", "IROM", "DROM"]
                     .iter()
-                    .all(|wanted| map.regions.iter().any(|region| region.name.eq_ignore_ascii_case(wanted)))
+                    .all(|wanted| {
+                        map.regions
+                            .iter()
+                            .any(|region| region.name.eq_ignore_ascii_case(wanted))
+                    })
             });
+            let is_rp2350_map = linker_map.is_some_and(is_rp2350_map);
+            let is_rp2040_map = linker_map.is_some_and(is_rp2040_map);
             let triple = target_triple.unwrap_or_default().to_ascii_lowercase();
             if is_esp32c3_map {
                 "esp32c3"
-            } else if triple.contains("rp2040") {
-                "rp2040"
-            } else if triple.contains("rp2350") {
+            } else if is_rp2350_map || triple.contains("rp2350") {
                 "rp2350"
+            } else if is_rp2040_map || triple.contains("rp2040") {
+                "rp2040"
             } else if triple.starts_with("thumb") {
                 "cortex-m"
             } else {
@@ -187,7 +235,13 @@ pub fn resolve_profile(
     }
 }
 
-fn window(name: &str, start: u64, end: u64, class: MemoryClass, pool: Option<&str>) -> MemoryWindow {
+fn window(
+    name: &str,
+    start: u64,
+    end: u64,
+    class: MemoryClass,
+    pool: Option<&str>,
+) -> MemoryWindow {
     MemoryWindow {
         name: name.into(),
         start,
@@ -346,7 +400,11 @@ mod tests {
     #[test]
     fn rp2350_profile_exposes_520_kib_as_four_address_pools() {
         let profile = resolve_profile(MemoryProfileArg::Rp2350, None, None);
-        let total: u64 = profile.ram_pools.iter().filter_map(|pool| pool.fixed_capacity_bytes).sum();
+        let total: u64 = profile
+            .ram_pools
+            .iter()
+            .filter_map(|pool| pool.fixed_capacity_bytes)
+            .sum();
         assert_eq!(total, 520 * 1024);
         assert_eq!(profile.ram_pools.len(), 4);
     }
@@ -356,13 +414,96 @@ mod tests {
         let linker = parse_memory_x(
             "MEMORY {\nICACHE : ORIGIN=0x4037c000, LENGTH=16K\nIRAM : ORIGIN=0x40380000, LENGTH=296K\nDRAM : ORIGIN=0x3fc80000, LENGTH=313K\nIROM : ORIGIN=0x42000020, LENGTH=4M\nDROM : ORIGIN=0x3c000020, LENGTH=4M\n}",
         );
-        let profile = resolve_profile(MemoryProfileArg::Auto, Some("riscv32imc-unknown-none-elf"), Some(&linker));
+        let profile = resolve_profile(
+            MemoryProfileArg::Auto,
+            Some("riscv32imc-unknown-none-elf"),
+            Some(&linker),
+        );
         assert_eq!(profile.id, "esp32c3");
     }
 
     #[test]
+    fn auto_detects_rp2350_from_riscv_linker_regions() {
+        // Real rp2350-riscv-linker memory.x: the target triple
+        // (riscv32imac-*) is shared with other chips, so auto-detection
+        // must rely on the linker map (REGION_STACK at the SRAM8 base).
+        let linker = parse_memory_x(
+            "MEMORY {\n\
+             REGION_TEXT : ORIGIN = 0x10000000, LENGTH = 3072K\n\
+             REGION_RODATA : ORIGIN = 0x10300000, LENGTH = 1024K\n\
+             REGION_DATA : ORIGIN = 0x20000000, LENGTH = 64K\n\
+             REGION_BSS : ORIGIN = 0x20010000, LENGTH = 320K\n\
+             REGION_HEAP : ORIGIN = 0x20060000, LENGTH = 128K\n\
+             REGION_STACK : ORIGIN = 0x20080000, LENGTH = 8K\n\
+             }",
+        );
+        let profile = resolve_profile(
+            MemoryProfileArg::Auto,
+            Some("riscv32imac-unknown-none-elf"),
+            Some(&linker),
+        );
+        assert_eq!(profile.id, "rp2350");
+    }
+
+    #[test]
+    fn auto_detects_rp2350_and_rp2040_from_their_ram_sizes() {
+        let rp2350 = parse_memory_x(
+            "MEMORY {\nFLASH : ORIGIN = 0x10000000, LENGTH = 8M\nRAM : ORIGIN = 0x20000000, LENGTH = 520K\n}",
+        );
+        let profile = resolve_profile(
+            MemoryProfileArg::Auto,
+            Some("thumbv8m.main-none-eabihf"),
+            Some(&rp2350),
+        );
+        assert_eq!(profile.id, "rp2350");
+
+        let rp2040 = parse_memory_x(
+            "MEMORY {\nFLASH : ORIGIN = 0x10000000, LENGTH = 2M\nRAM : ORIGIN = 0x20000000, LENGTH = 264K\n}",
+        );
+        let profile = resolve_profile(
+            MemoryProfileArg::Auto,
+            Some("thumbv6m-none-eabi"),
+            Some(&rp2040),
+        );
+        assert_eq!(profile.id, "rp2040");
+    }
+
+    #[test]
+    fn auto_generic_cortex_m_map_stays_cortex_m() {
+        let linker = parse_memory_x(
+            "MEMORY {\nFLASH : ORIGIN = 0x08000000, LENGTH = 1M\nRAM : ORIGIN = 0x20000000, LENGTH = 256K\n}",
+        );
+        let profile = resolve_profile(
+            MemoryProfileArg::Auto,
+            Some("thumbv7em-none-eabihf"),
+            Some(&linker),
+        );
+        assert_eq!(profile.id, "cortex-m");
+    }
+
+    #[test]
+    fn generic_region_class_recognizes_rp2350_riscv_region_names() {
+        assert_eq!(generic_region_class("REGION_STACK"), Some(MemoryClass::Ram));
+        assert_eq!(generic_region_class("REGION_HEAP"), Some(MemoryClass::Ram));
+        assert_eq!(generic_region_class("REGION_BSS"), Some(MemoryClass::Ram));
+        assert_eq!(generic_region_class("REGION_DATA"), Some(MemoryClass::Ram));
+        assert_eq!(
+            generic_region_class("REGION_TEXT"),
+            Some(MemoryClass::Flash)
+        );
+        assert_eq!(
+            generic_region_class("REGION_RODATA"),
+            Some(MemoryClass::Flash)
+        );
+    }
+
+    #[test]
     fn generic_cortex_m_does_not_invent_hardware_capacities() {
-        let profile = resolve_profile(MemoryProfileArg::CortexM, Some("thumbv7em-none-eabihf"), None);
+        let profile = resolve_profile(
+            MemoryProfileArg::CortexM,
+            Some("thumbv7em-none-eabihf"),
+            None,
+        );
         assert!(profile.ram_pools.is_empty());
         assert!(profile.windows.is_empty());
     }

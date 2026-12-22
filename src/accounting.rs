@@ -1,7 +1,8 @@
-
 use crate::{
     elf::{ElfReport, SectionUsage},
-    memory_profiles::{MemoryClass, MemoryPoolSpec, MemoryProfile, MemoryWindow},
+    memory_profiles::{
+        MemoryClass, MemoryPoolSpec, MemoryProfile, MemoryWindow, generic_region_class,
+    },
     memory_x::{MemoryRegion, MemoryRegions},
 };
 use serde::Serialize;
@@ -79,11 +80,7 @@ fn range_contains(region: &MemoryRegion, address: u64, size: u64) -> bool {
     address >= start && section_end <= end
 }
 
-fn best_linker_region<'a>(
-    regions: &'a [MemoryRegion],
-    address: u64,
-    size: u64,
-) -> Option<&'a MemoryRegion> {
+fn best_linker_region(regions: &[MemoryRegion], address: u64, size: u64) -> Option<&MemoryRegion> {
     regions
         .iter()
         .filter(|region| range_contains(region, address, size))
@@ -99,19 +96,15 @@ fn generic_class_for_section(section: &SectionUsage) -> MemoryClass {
         || name.contains(".heap")
         || name.contains(".noinit")
         || name.contains(".uninit")
+        || section.writable
     {
-        MemoryClass::Ram
-    } else if section.writable {
         MemoryClass::Ram
     } else {
         MemoryClass::Unknown
     }
 }
 
-fn pool_spec_capacity(
-    spec: &MemoryPoolSpec,
-    linker_map: Option<&MemoryRegions>,
-) -> Option<u64> {
+fn pool_spec_capacity(spec: &MemoryPoolSpec, linker_map: Option<&MemoryRegions>) -> Option<u64> {
     let linker_capacity = linker_map.and_then(|map| {
         let mut matches: Vec<u64> = map
             .regions
@@ -139,10 +132,7 @@ fn pool_spec_capacity(
     }
 }
 
-fn flash_capacity(
-    profile: &MemoryProfile,
-    linker_map: Option<&MemoryRegions>,
-) -> Option<u64> {
+fn flash_capacity(profile: &MemoryProfile, linker_map: Option<&MemoryRegions>) -> Option<u64> {
     linker_map.and_then(|map| {
         map.regions
             .iter()
@@ -162,8 +152,7 @@ fn flash_capacity(
 fn is_flash_region_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
 
-    upper.contains("FLASH")
-        || matches!(upper.as_str(), "IROM" | "DROM" | "ROM" | "XIP")
+    upper.contains("FLASH") || matches!(upper.as_str(), "IROM" | "DROM" | "ROM" | "XIP")
 }
 
 /// Accounts the intersection of one ELF section with the profile's RAM windows.
@@ -189,10 +178,7 @@ fn account_ram_window_overlaps(
     };
 
     let file_backed_size = section.file_size.min(section.memory_size);
-    let file_end = section
-        .vma
-        .checked_add(file_backed_size)
-        .unwrap_or(u64::MAX);
+    let file_end = section.vma.saturating_add(file_backed_size);
 
     let mut overlaps: Vec<(&MemoryWindow, u64, u64)> = profile
         .windows
@@ -227,9 +213,7 @@ fn account_ram_window_overlaps(
         let region_name = window.name.clone();
         let pool_id = window.pool_id.clone().unwrap_or_default();
 
-        let region = region_usage
-            .entry(region_name.clone())
-            .or_default();
+        let region = region_usage.entry(region_name.clone()).or_default();
 
         region.class = Some(MemoryClass::Ram);
         region.origin = Some(window.start);
@@ -290,19 +274,13 @@ pub fn analyze(
         //
         // That section occupies SRAM8 and SRAM9, so it cannot be mapped using
         // a single find_window(address, size) call.
-        let (mapped_ram, mapped_file) = account_ram_window_overlaps(
-            section,
-            profile,
-            &mut region_usage,
-            &mut pool_usage,
-        );
+        let (mapped_ram, mapped_file) =
+            account_ram_window_overlaps(section, profile, &mut region_usage, &mut pool_usage);
 
         if mapped_ram > 0 {
             ram_used = ram_used.saturating_add(section.memory_size);
 
-            let remaining_ram = section
-                .memory_size
-                .saturating_sub(mapped_ram);
+            let remaining_ram = section.memory_size.saturating_sub(mapped_ram);
 
             let remaining_file = section
                 .file_size
@@ -310,12 +288,9 @@ pub fn analyze(
                 .saturating_sub(mapped_file);
 
             if remaining_ram > 0 {
-                unclassified_ram =
-                    unclassified_ram.saturating_add(remaining_ram);
+                unclassified_ram = unclassified_ram.saturating_add(remaining_ram);
 
-                let region = region_usage
-                    .entry("unmapped".into())
-                    .or_default();
+                let region = region_usage.entry("unmapped".into()).or_default();
 
                 region.class = Some(MemoryClass::Ram);
                 region.used = region.used.saturating_add(remaining_ram);
@@ -329,37 +304,22 @@ pub fn analyze(
         }
 
         // Normal path for sections that do not intersect profile RAM windows.
-        let map_region =
-            best_linker_region(linker_regions, section.vma, section.memory_size);
+        let map_region = best_linker_region(linker_regions, section.vma, section.memory_size);
 
-        let profile_window =
-            profile.find_window(section.vma, section.memory_size);
+        let profile_window = profile.find_window(section.vma, section.memory_size);
 
         let classification = map_region
             .and_then(|region| {
-                profile.classify_linker_region_at(
-                    &region.name,
-                    section.vma,
-                    section.memory_size,
-                )
+                profile.classify_linker_region_at(&region.name, section.vma, section.memory_size)
             })
             .or_else(|| {
-                profile_window.map(|window| {
-                    (
-                        window.class,
-                        window.pool_id.clone().unwrap_or_default(),
-                    )
-                })
+                profile_window
+                    .map(|window| (window.class, window.pool_id.clone().unwrap_or_default()))
             })
             .or_else(|| {
                 map_region
                     .and_then(|region| generic_region_class(&region.name))
-                    .map(|class| {
-                        (
-                            class,
-                            generic_pool_id(map_region.unwrap(), class),
-                        )
-                    })
+                    .map(|class| (class, generic_pool_id(map_region.unwrap(), class)))
             });
 
         let (class, pool_id, region_name, origin, length) =
@@ -373,13 +333,9 @@ pub fn analyze(
                     .and_then(|region| region.origin)
                     .or_else(|| profile_window.map(|window| window.start));
 
-                let length = map_region
-                    .and_then(|region| region.length)
-                    .or_else(|| {
-                        profile_window.map(|window| {
-                            window.end.saturating_sub(window.start)
-                        })
-                    });
+                let length = map_region.and_then(|region| region.length).or_else(|| {
+                    profile_window.map(|window| window.end.saturating_sub(window.start))
+                });
 
                 (class, pool_id, region_name, origin, length)
             } else {
@@ -404,13 +360,10 @@ pub fn analyze(
         ram_used = ram_used.saturating_add(section_ram);
 
         if section_ram > 0 && region_name == "unmapped" {
-            unclassified_ram =
-                unclassified_ram.saturating_add(section_ram);
+            unclassified_ram = unclassified_ram.saturating_add(section_ram);
         }
 
-        let entry = region_usage
-            .entry(region_name.clone())
-            .or_default();
+        let entry = region_usage.entry(region_name.clone()).or_default();
 
         entry.class = Some(class);
         entry.origin = origin;
@@ -422,10 +375,7 @@ pub fn analyze(
             entry.pool_id = Some(pool_id.clone());
         }
 
-        if section_ram > 0
-            && !pool_id.is_empty()
-            && pool_id != "unmapped_ram"
-        {
+        if section_ram > 0 && !pool_id.is_empty() && pool_id != "unmapped_ram" {
             let pool = pool_usage.entry(pool_id).or_default();
             pool.used = pool.used.saturating_add(section_ram);
             pool.regions.insert(region_name);
@@ -440,9 +390,7 @@ pub fn analyze(
     let mut pools = Vec::<PoolUsage>::new();
 
     for spec in &profile.ram_pools {
-        let usage = pool_usage
-            .remove(&spec.id)
-            .unwrap_or_default();
+        let usage = pool_usage.remove(&spec.id).unwrap_or_default();
 
         let mut region_names: BTreeSet<String> = usage.regions;
 
@@ -508,9 +456,8 @@ pub fn analyze(
                 linker_region.length.unwrap_or(0),
             )
             .or_else(|| {
-                generic_region_class(&linker_region.name).map(|class| {
-                    (class, generic_pool_id(linker_region, class))
-                })
+                generic_region_class(&linker_region.name)
+                    .map(|class| (class, generic_pool_id(linker_region, class)))
             });
 
         let Some((MemoryClass::Ram, id)) = classification else {
@@ -651,8 +598,7 @@ pub fn analyze(
 
     if linker_map.is_none() {
         notes.push(
-            "No linker MEMORY map was found; only profile-defined capacities are available."
-                .into(),
+            "No linker MEMORY map was found; only profile-defined capacities are available.".into(),
         );
     }
 
@@ -681,27 +627,6 @@ pub fn analyze(
     }
 }
 
-fn generic_region_class(name: &str) -> Option<MemoryClass> {
-    let upper = name.to_ascii_uppercase();
-
-    if upper.contains("CACHE") || upper.contains("RESERVED") {
-        Some(MemoryClass::Reserved)
-    } else if upper.contains("FLASH")
-        || matches!(upper.as_str(), "IROM" | "DROM" | "ROM" | "XIP")
-    {
-        Some(MemoryClass::Flash)
-    } else if upper.contains("RAM")
-        || matches!(
-            upper.as_str(),
-            "SRAM" | "IRAM" | "DRAM" | "DTCM" | "ITCM" | "CCM"
-        )
-    {
-        Some(MemoryClass::Ram)
-    } else {
-        None
-    }
-}
-
 fn generic_pool_id(region: &MemoryRegion, class: MemoryClass) -> String {
     match class {
         MemoryClass::Ram => {
@@ -726,12 +651,7 @@ mod tests {
         memory_x::parse_memory_x,
     };
 
-    fn section(
-        name: &str,
-        address: u64,
-        size: u64,
-        file_size: u64,
-    ) -> SectionUsage {
+    fn section(name: &str, address: u64, size: u64, file_size: u64) -> SectionUsage {
         SectionUsage {
             index: 0,
             name: name.into(),
@@ -797,10 +717,7 @@ mod tests {
         assert_eq!(sram8.used_bytes, 4096);
         assert_eq!(sram9.used_bytes, 4096);
 
-        assert!(!usage
-            .ram_pools
-            .iter()
-            .any(|pool| pool.id == "unmapped_ram"));
+        assert!(!usage.ram_pools.iter().any(|pool| pool.id == "unmapped_ram"));
     }
 
     #[test]
@@ -844,7 +761,12 @@ mod tests {
         assert_eq!(unmapped[0].capacity_bytes, None);
         assert_eq!(unmapped[0].utilization_pct, None);
         assert_eq!(
-            usage.ram_pools.iter().find(|pool| pool.id == "rp2350_sram9").unwrap().used_bytes,
+            usage
+                .ram_pools
+                .iter()
+                .find(|pool| pool.id == "rp2350_sram9")
+                .unwrap()
+                .used_bytes,
             2048
         );
     }

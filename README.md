@@ -10,7 +10,7 @@ It analyzes ELF binaries to estimate Flash and RAM allocation, inspect linker me
 
 It is designed for embedded Rust projects where binary size, memory allocation, and linker configuration are important engineering constraints.
 
-Version 0.4 provides explicit memory profiles for the **RP2350** and **ESP32-C3**, linker-aware memory accounting, CI thresholds, and machine-readable JSON reports.
+Version 0.4.1 provides explicit memory profiles for the **RP2040**, **RP2350** and **ESP32-C3**, linker-aware memory accounting, CI thresholds, and machine-readable JSON reports.
 
 ## Features
 
@@ -174,9 +174,7 @@ cargo bin-health \
 | Configured profile capacity | 520 KiB |
 | Symbol information | Available |
 
-The tested ELF contains 8,192 bytes that remain unclassified by the RAM accounting model. This amount is associated with the `.stack` reservation in the tested report.
-
-The profile is loaded and the ELF is analyzed, but this result does **not** demonstrate that all RAM allocations have been mapped successfully.
+At the time of this v0.4.0 snapshot, the tested ELF contained 8,192 bytes that remained unclassified by the RAM accounting model; this amount is associated with the `.stack` reservation. Since v0.4.1, that reservation is classified across SRAM8 and SRAM9 in both explicit and auto-detected RP2350 modes (see the v0.4.1 history entry). The table above is kept as the original v0.4.0 observation.
 
 The Flash capacity is not provided by this profile result, so no Flash utilization percentage is reported here.
 
@@ -330,7 +328,7 @@ The tool has several deliberate limitations:
 - Linker parsing supports a focused subset of GNU ld syntax.
 - Target-specific memory profiles are needed for meaningful interpretation of complex memory aliases.
 - The RP2350 and ESP32-C3 are the targets validated for the version 0.4 memory profiles.
-- RP2350 accounting still reports 8,192 bytes of unclassified memory in the tested firmware.
+- RP2040/RP2350 auto-detection relies on distinctive linker maps (264 KiB / 520 KiB RAM at `0x20000000`, or a region at the SRAM8 base `0x20080000`); ambiguous maps fall back to the Cortex-M/generic profile, so pass `--memory-profile` explicitly in that case.
 - Stripped ELF files may not contain enough symbol information for detailed function-size reporting.
 - Dependency diagnostics are heuristic and do not replace a complete dependency audit.
 - Linker garbage collection, enabled features, and build configuration can change the final binary layout.
@@ -339,6 +337,15 @@ The tool has several deliberate limitations:
 Memory estimates are not a substitute for linker map files, hardware documentation, runtime stack/heap instrumentation, or verification of the final flashed image.
 
 ## Version history
+
+### v0.4.1
+
+**Reliability fixes.**
+
+- Auto profile detection now recognizes RP2350 and RP2040 linker maps (including the RP2350 RISC-V `REGION_*` linker script), so the default `--memory-profile auto` no longer falls back to the generic profile on a shared `riscv32imac-*` / `thumbv*` triple.
+- The RP2350 `.stack` reservation spanning SRAM8 and SRAM9 (8 KiB at `0x20080000`) is now classified in auto mode instead of being reported as unclassified RAM; generic/Cortex-M accounting also recognizes `REGION_STACK`, `REGION_HEAP`, `REGION_BSS`, and `REGION_DATA` linker regions.
+- Removed a duplicated generic region-classification helper.
+- `cargo fmt` and `cargo clippy` are now clean, and CI (`.github/workflows/ci.yml`) enforces formatting, `-D warnings` Clippy, build, and tests on every push and pull request.
 
 ### v0.4.0
 

@@ -37,14 +37,18 @@ pub fn analyze(context: &CargoContext, _elf: &ElfReport) -> Vec<Diagnostic> {
         });
     }
 
-    if release_profile.is_some_and(|section| key_value(section, "opt-level").is_some_and(|v| v == "0")) {
+    if release_profile
+        .is_some_and(|section| key_value(section, "opt-level").is_some_and(|v| v == "0"))
+    {
         out.push(Diagnostic {
             level: "warning".into(),
             message: "[profile.release] opt-level = 0; this is usually unsuitable for size-optimized firmware".into(),
         });
     }
 
-    if release_profile.is_some_and(|section| key_value(section, "panic").is_some_and(|v| v == "\"unwind\"" || v == "unwind")) {
+    if release_profile.is_some_and(|section| {
+        key_value(section, "panic").is_some_and(|v| v == "\"unwind\"" || v == "unwind")
+    }) {
         out.push(Diagnostic {
             level: "warning".into(),
             message: "[profile.release] panic = unwind; consider panic = abort if supported by the target/runtime".into(),
@@ -84,7 +88,11 @@ fn key_value(section: &str, key: &str) -> Option<String> {
     section.lines().find_map(|line| {
         let line = line.split('#').next().unwrap_or("").trim();
         let (found, value) = line.split_once('=')?;
-        if found.trim() == key { Some(value.trim().trim_end_matches(',').trim().to_string()) } else { None }
+        if found.trim() == key {
+            Some(value.trim().trim_end_matches(',').trim().to_string())
+        } else {
+            None
+        }
     })
 }
 
