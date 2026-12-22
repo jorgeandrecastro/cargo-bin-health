@@ -23,6 +23,7 @@ Version 0.4.1 provides explicit memory profiles for the **RP2040**, **RP2350** a
 - **Cargo metadata inspection** — inspect packages, targets, features, and dependencies.
 - **Dependency diagnostics** — identify duplicate dependency versions.
 - **CI thresholds** — fail a build when configured Flash or RAM limits are exceeded.
+- **Baseline regression checks** — save Flash/RAM metrics once, then fail later builds that grow beyond a tolerance.
 - **JSON output** — export reports for automation and further analysis.
 - **No-build mode** — analyze an existing ELF without rebuilding the project.
 
@@ -92,6 +93,20 @@ cargo bin-health \
     --ci
 ```
 
+### Track size regressions against a baseline
+
+Save the metrics of a known-good build, then compare later builds against it. The comparison covers total Flash, total RAM, each RAM pool, and the top function symbols; it exits with status 1 when any metric grew by strictly more than the tolerance (default `0%`, any growth from a zero baseline counts). Symbols that merely drop out of the top list are noted, not failed, because the current report does not retain their size.
+
+```bash
+# Record a baseline (intentionally diff-friendly: no timestamps or absolute paths)
+cargo bin-health --release --save-baseline baseline.json
+
+# Later, fail CI if anything grew
+cargo bin-health --release --baseline baseline.json --baseline-tolerance-pct 2
+```
+
+The comparison is also included in `--json` output under `baseline_comparison`. A missing or unsupported-version baseline file is an error (exit 2), never a silent pass.
+
 The RAM threshold is evaluated against the highest utilization among recognized RAM groups.
 
 When a RAM threshold is configured but memory accounting cannot be reliably mapped, the CI check fails rather than treating an incomplete accounting result as a successful validation.
@@ -124,6 +139,9 @@ JSON output is intended for CI pipelines, scripts, dashboards, and other automat
 | `--max-flash-pct N` | Set the maximum Flash utilization percentage |
 | `--max-ram-pct N` | Set the maximum RAM utilization percentage |
 | `--ci` | Enable CI-oriented threshold handling |
+| `--save-baseline PATH` | Save current Flash/RAM/pool/top-symbol metrics as a baseline JSON file |
+| `--baseline PATH` | Compare against a saved baseline; exit 1 on regression |
+| `--baseline-tolerance-pct N` | Allowed growth over the baseline before a regression is reported (default `0`) |
 | `--json` | Emit a JSON report |
 | `--no-color` | Disable colored terminal output |
 
@@ -429,8 +447,6 @@ Potential future improvements:
 - More target-specific memory profiles.
 - More complete linker-script grammar support.
 - Better stack and heap reservation interpretation.
-- Binary size regression tracking between builds.
-- CI comparisons across commits.
 - More detailed function-size analysis.
 - Additional Cargo feature and dependency diagnostics.
 - Build health reporting.

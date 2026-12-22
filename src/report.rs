@@ -1,5 +1,6 @@
 use crate::{
     accounting::{MemoryAccounting, PoolUsage},
+    baseline::BaselineComparison,
     cargo_info::CargoContext,
     cli::Cli,
     elf::ElfReport,
@@ -18,6 +19,8 @@ pub struct Report {
     pub memory_map: Option<MemoryRegions>,
     pub accounting: MemoryAccounting,
     pub diagnostics: Vec<Diagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_comparison: Option<BaselineComparison>,
 }
 
 #[derive(Debug, Serialize)]
@@ -47,6 +50,7 @@ impl Report {
             memory_map,
             accounting,
             diagnostics,
+            baseline_comparison: None,
         }
     }
 }
@@ -100,6 +104,35 @@ pub fn render(report: &Report, cli: &Cli) -> Result<()> {
         println!("\nRAM pools:");
         for pool in &report.accounting.ram_pools {
             print_pool(pool);
+        }
+    }
+
+    if let Some(comparison) = &report.baseline_comparison {
+        println!(
+            "\nBaseline comparison (tolerance {:.1}%):",
+            comparison.tolerance_pct
+        );
+        if comparison.regressions.is_empty() {
+            println!("   OK  no regressions");
+        }
+        for regression in &comparison.regressions {
+            let growth = regression
+                .growth_pct
+                .map(|value| format!("{value:.1}%"))
+                .unwrap_or_else(|| "from 0".to_string());
+            println!(
+                "  REGRESSION {}: {} -> {} B (+{} B, {})",
+                regression.metric,
+                regression.baseline_bytes,
+                regression.current_bytes,
+                regression
+                    .current_bytes
+                    .saturating_sub(regression.baseline_bytes),
+                growth
+            );
+        }
+        for note in &comparison.notes {
+            println!("  [NOTE] {note}");
         }
     }
 
@@ -252,6 +285,9 @@ mod tests {
             max_flash_pct: Some(80.0),
             max_ram_pct: Some(80.0),
             ci: true,
+            save_baseline: None,
+            baseline: None,
+            baseline_tolerance_pct: 0.0,
             json: false,
             no_color: true,
         }
@@ -293,6 +329,7 @@ mod tests {
                 notes: vec![],
             },
             diagnostics: vec![],
+            baseline_comparison: None,
         }
     }
 

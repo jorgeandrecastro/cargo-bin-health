@@ -75,6 +75,18 @@ pub struct Cli {
     /// Return a non-zero status when a configured threshold is exceeded.
     #[arg(long)]
     pub ci: bool,
+    /// Save the current metrics as a baseline JSON file for later comparison.
+    #[arg(long, value_name = "PATH", conflicts_with = "baseline")]
+    pub save_baseline: Option<PathBuf>,
+    /// Compare current metrics against a baseline saved with --save-baseline.
+    /// Exits with status 1 when Flash, RAM, a RAM pool, or a top symbol grew
+    /// beyond --baseline-tolerance-pct.
+    #[arg(long, value_name = "PATH")]
+    pub baseline: Option<PathBuf>,
+    /// Allowed growth percentage over the baseline (0 to 100) before a
+    /// regression is reported.
+    #[arg(long, default_value_t = 0.0, requires = "baseline")]
+    pub baseline_tolerance_pct: f64,
     /// Emit machine-readable JSON.
     #[arg(long)]
     pub json: bool,

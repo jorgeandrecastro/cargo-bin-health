@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use cargo_bin_health::{
-    accounting, cargo_info, cli::Cli, elf, health, memory_profiles, memory_x, report,
+    accounting, baseline, cargo_info, cli::Cli, elf, health, memory_profiles, memory_x, report,
 };
 use clap::Parser;
 
@@ -35,7 +35,7 @@ fn run() -> Result<()> {
     let memory_accounting = accounting::analyze(&elf_report, &profile, linker_map.as_ref());
     let diagnostics = health::analyze(&context, &elf_report);
 
-    let report = report::Report::new(
+    let mut report = report::Report::new(
         context,
         elf_report,
         profile,
@@ -43,9 +43,29 @@ fn run() -> Result<()> {
         memory_accounting,
         diagnostics,
     );
+
+    if let Some(path) = &cli.save_baseline {
+        baseline::Baseline::from_report(&report).save(path)?;
+        if !cli.json {
+            eprintln!("Baseline saved to {}", path.display());
+        }
+    }
+    if let Some(path) = &cli.baseline {
+        let saved_baseline = baseline::Baseline::load(path)?;
+        report.baseline_comparison = Some(baseline::compare(
+            &report,
+            &saved_baseline,
+            cli.baseline_tolerance_pct,
+        )?);
+    }
+
     report::render(&report, &cli)?;
 
-    if cli.ci && report::thresholds_exceeded(&report, &cli) {
+    let baseline_failed = report
+        .baseline_comparison
+        .as_ref()
+        .is_some_and(|comparison| comparison.has_regressions());
+    if baseline_failed || (cli.ci && report::thresholds_exceeded(&report, &cli)) {
         std::process::exit(1);
     }
     Ok(())
