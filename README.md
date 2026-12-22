@@ -10,7 +10,7 @@ It analyzes ELF binaries to estimate Flash and RAM allocation, inspect linker me
 
 It is designed for embedded Rust projects where binary size, memory allocation, and linker configuration are important engineering constraints.
 
-Version 0.6.0 provides explicit memory profiles for the **RP2040**, **RP2350** and **ESP32-C3**, linker-aware memory accounting, CI thresholds, baseline-based size regression checks, per-crate function-size totals, and machine-readable JSON reports.
+Version 0.7.0 provides explicit memory profiles for the **RP2040**, **RP2350** and **ESP32-C3** (plus user-defined profiles via `--memory-profile-file`), linker-aware memory accounting, CI thresholds, baseline-based size regression checks, per-crate function-size totals, and machine-readable JSON reports.
 
 ## Features
 
@@ -193,7 +193,7 @@ cargo bin-health \
 | Configured profile capacity | 520 KiB |
 | Symbol information | Available |
 
-At the time of this v0.4.0 snapshot, the tested ELF contained 8,192 bytes that remained unclassified by the RAM accounting model; this amount is associated with the `.stack` reservation. Since v0.4.1, that reservation is classified across SRAM8 and SRAM9 in both explicit and auto-detected RP2350 modes (see the v0.4.1 history entry). The table above is kept as the original v0.4.0 observation.
+At the time of this v0.4.0 snapshot, the tested ELF contained 8,192 bytes that remained unclassified by the RAM accounting model; this amount is associated with the `.stack` reservation. Since v0.4.1, that reservation is classified across SRAM8 and SRAM9 in both explicit and auto-detected RP2350 modes (see the 0.4.1 entry in [CHANGELOG.md](CHANGELOG.md)). The table above is kept as the original v0.4.0 observation.
 
 The Flash capacity is not provided by this profile result, so no Flash utilization percentage is reported here.
 
@@ -394,109 +394,9 @@ The tool has several deliberate limitations:
 
 Memory estimates are not a substitute for linker map files, hardware documentation, runtime stack/heap instrumentation, or verification of the final flashed image.
 
-## Version history
+## Changelog
 
-### Unreleased
-
-- Added `--memory-profile-file PATH` for user-defined memory profiles in TOML or JSON, with validation (non-empty unique ids, window `end > start`); invalid files fail with exit 2 instead of falling back silently.
-- Linker-region pool routing now uses the smallest profile RAM window containing the region origin for every profile (previously only RP2040/RP2350), preventing duplicate generic pools next to custom profile pools.
-
-### v0.6.0
-
-**Per-crate function-size attribution.**
-
-- Added per-crate function-size totals (`elf.symbols_by_crate` in JSON output, "Symbols by crate" section in human output), aggregated over all function symbols before the top-N truncation, sorted by total bytes. Attribution is heuristic: the first path segment of the demangled name, with the demangler's crate hash suffix stripped.
-
-### v0.5.0
-
-**Binary size regression tracking.**
-
-- Added `--save-baseline PATH`, which records total Flash, total RAM, per-RAM-pool usage, and top function symbols as a deterministic JSON file (no timestamps or absolute paths, suitable for committing to version control).
-- Added `--baseline PATH` with `--baseline-tolerance-pct N` (default `0`): a later build exits with status 1 when any tracked metric grew by strictly more than the tolerance; any growth from a zero baseline counts. Symbols that merely drop out of the top list are noted, not failed.
-- The comparison is reported in human output and under `baseline_comparison` in `--json` output. A missing or unsupported-version baseline file fails closed with exit status 2.
-- Updated the yanked `serde 1.0.229` pin in `Cargo.lock` to `1.0.230`.
-
-### v0.4.1
-
-**Reliability fixes.**
-
-- Auto profile detection now recognizes RP2350 and RP2040 linker maps (including the RP2350 RISC-V `REGION_*` linker script), so the default `--memory-profile auto` no longer falls back to the generic profile on a shared `riscv32imac-*` / `thumbv*` triple.
-- The RP2350 `.stack` reservation spanning SRAM8 and SRAM9 (8 KiB at `0x20080000`) is now classified in auto mode instead of being reported as unclassified RAM; generic/Cortex-M accounting also recognizes `REGION_STACK`, `REGION_HEAP`, `REGION_BSS`, and `REGION_DATA` linker regions.
-- Removed a duplicated generic region-classification helper.
-- `cargo fmt` and `cargo clippy` are now clean, and CI (`.github/workflows/ci.yml`) enforces formatting, `-D warnings` Clippy, build, and tests on every push and pull request.
-
-### v0.4.0
-
-**Target-specific memory profiles and embedded validation.**
-
-Version 0.4 introduces explicit memory profiles and validates the analysis workflow against real RP2350 and ESP32-C3 firmware ELF artifacts.
-
-Implemented:
-
-- Added the `--memory-profile` CLI option.
-- Added the `rp2350` memory profile.
-- Added the `esp32c3` memory profile.
-- Added target-specific memory capacity and grouping policies.
-- Integrated profile-based memory accounting with ELF analysis.
-- Improved linker memory discovery and interpretation.
-- Added support for analyzing existing firmware ELF files without rebuilding.
-- Integrated target-aware memory reporting into terminal and JSON output.
-- Applied memory-group utilization to CI threshold checks.
-- Tested the RP2350 profile against the `pico2-riscv` firmware.
-- Tested the ESP32-C3 profile against the `esp32c3mini` firmware.
-
-**Validation summary**
-
-| Target | Flash allocation | RAM allocation | Validation result |
-|---|---:|---:|---|
-| RP2350 | 308,802 B | 18,760 B + 8,192 B unclassified | Profile loaded; RAM mapping remains incomplete |
-| ESP32-C3 | 477,420 B | 386,048 B / 395,024 B | Linker-aware accounting; no unclassified RAM |
-
-The RP2350 result explicitly exposes the remaining unclassified memory instead of silently treating the memory as fully accounted for.
-
-The ESP32-C3 result validates the shared SRAM grouping and linker-derived capacity model against the tested ELF and linker artifacts.
-
-These tests validate the analysis workflow and its accounting model. They are not runtime measurements performed on the physical chips.
-
-### v0.3.0
-
-**Linker-aware memory accounting.**
-
-- Added ESP32-C3 linker-aware analysis.
-- Added support for generated ESP32-C3 `memory.x` files.
-- Added linker expression evaluation.
-- Added JSON reporting for memory regions.
-- Added build-profile matching for linker files.
-- Added address-based section classification.
-- Added RAM grouping for aliased regions.
-- Improved handling of linker-only dummy reservations.
-- Distinguished Flash-backed content from runtime RAM allocations.
-- Added alias-aware RAM utilization for CI thresholds.
-
-### v0.2.0
-
-**Improved ELF memory accounting.**
-
-- Added `PT_LOAD` program header inspection.
-- Improved VMA and LMA handling.
-- Added `SHT_NOBITS` support.
-- Improved section flag interpretation.
-- Avoided double counting between sections and segments.
-- Improved linker section handling.
-- Added fixture-based tests.
-
-### v0.1.0
-
-**Initial release.**
-
-- Initial Cargo subcommand.
-- Cargo metadata inspection.
-- ELF inspection.
-- Basic Flash and RAM estimates.
-- Dependency diagnostics.
-- JSON output.
-- `--no-build` support.
-- Explicit `--binary` support.
+Release history is maintained in [CHANGELOG.md](CHANGELOG.md), with one section per version (`Added:` / `Changed:` / `Fixed:` entries).
 
 ## Roadmap
 
