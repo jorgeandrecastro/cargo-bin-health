@@ -61,6 +61,7 @@ fn elf(text_size: u64, stack_size: u64, symbol_size: u64) -> ElfReport {
             size: symbol_size,
             address: 0x1000_0000,
         }],
+        symbols_by_crate: vec![],
     }
 }
 

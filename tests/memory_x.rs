@@ -82,6 +82,7 @@ fn esp32c3_iram_dram_and_dram2_share_one_physical_sram_budget() {
         sections,
         segments: vec![],
         top_symbols: vec![],
+        symbols_by_crate: vec![],
     };
     let usage = analyze(&elf, &profile, Some(&memory));
 

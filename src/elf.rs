@@ -2,7 +2,11 @@ use anyhow::{Context, Result};
 use goblin::elf::{Elf, program_header, section_header, sym};
 use rustc_demangle::demangle;
 use serde::Serialize;
-use std::{collections::HashSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::Path,
+};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SectionUsage {
@@ -40,6 +44,16 @@ pub struct SymbolUsage {
     pub address: u64,
 }
 
+/// Function-symbol bytes aggregated per crate, over every attributed
+/// function symbol (not only the truncated top list). Crate attribution
+/// is heuristic: it is the first path segment of the demangled name.
+#[derive(Debug, Clone, Serialize)]
+pub struct CrateUsage {
+    pub name: String,
+    pub total_bytes: u64,
+    pub symbol_count: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ElfReport {
     pub path: String,
@@ -50,6 +64,7 @@ pub struct ElfReport {
     pub sections: Vec<SectionUsage>,
     pub segments: Vec<SegmentUsage>,
     pub top_symbols: Vec<SymbolUsage>,
+    pub symbols_by_crate: Vec<CrateUsage>,
 }
 
 fn contains_range(start: u64, size: u64, address: u64, length: u64) -> bool {
@@ -148,7 +163,57 @@ fn inspect_sections(elf: &Elf) -> Vec<SectionUsage> {
         .collect()
 }
 
-fn inspect_symbols(elf: &Elf, top: usize) -> Vec<SymbolUsage> {
+/// Heuristic crate attribution from a demangled symbol name: the first
+/// path segment, skipping a leading `<` from inherent/trait impls.
+/// Examples: `esp_hal::gpio::foo` -> `esp_hal`,
+/// `<alloc::string::String>::push` -> `alloc`,
+/// `<demo::Foo<T> as demo::Trait>::bar` -> `demo`, `memcpy` -> `memcpy`.
+fn crate_name(demangled: &str) -> &str {
+    let trimmed = demangled.trim_start_matches('<');
+    let segment = match trimmed.find("::") {
+        Some(index) => &trimmed[..index],
+        None => trimmed,
+    };
+    // rustc-demangle appends a crate disambiguator hash: `esp_hal[abcd1234]`.
+    let segment = match segment.find('[') {
+        Some(index) => &segment[..index],
+        None => segment,
+    };
+    let segment = segment.trim();
+    if segment.is_empty() {
+        "unknown"
+    } else {
+        segment
+    }
+}
+
+fn symbols_by_crate(symbols: &[SymbolUsage]) -> Vec<CrateUsage> {
+    let mut totals = BTreeMap::<String, (u64, usize)>::new();
+    for symbol in symbols {
+        let entry = totals
+            .entry(crate_name(&symbol.name).to_string())
+            .or_default();
+        entry.0 = entry.0.saturating_add(symbol.size);
+        entry.1 = entry.1.saturating_add(1);
+    }
+    let mut crates: Vec<CrateUsage> = totals
+        .into_iter()
+        .map(|(name, (total_bytes, symbol_count))| CrateUsage {
+            name,
+            total_bytes,
+            symbol_count,
+        })
+        .collect();
+    crates.sort_by(|left, right| {
+        right
+            .total_bytes
+            .cmp(&left.total_bytes)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    crates
+}
+
+fn inspect_symbols(elf: &Elf, top: usize) -> (Vec<SymbolUsage>, Vec<CrateUsage>) {
     let mut symbols = Vec::new();
     let mut seen = HashSet::new();
 
@@ -186,6 +251,8 @@ fn inspect_symbols(elf: &Elf, top: usize) -> Vec<SymbolUsage> {
         });
     }
 
+    let by_crate = symbols_by_crate(&symbols);
+
     symbols.sort_by(|left, right| {
         right
             .size
@@ -194,13 +261,15 @@ fn inspect_symbols(elf: &Elf, top: usize) -> Vec<SymbolUsage> {
             .then_with(|| left.name.cmp(&right.name))
     });
     symbols.truncate(top);
-    symbols
+    (symbols, by_crate)
 }
 
 pub fn inspect(path: &Path, top: usize) -> Result<ElfReport> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let elf =
         Elf::parse(&bytes).with_context(|| format!("invalid ELF file: {}", path.display()))?;
+
+    let (top_symbols, symbols_by_crate) = inspect_symbols(&elf, top);
 
     Ok(ElfReport {
         path: path.display().to_string(),
@@ -210,13 +279,75 @@ pub fn inspect(path: &Path, top: usize) -> Result<ElfReport> {
         entry: elf.entry,
         sections: inspect_sections(&elf),
         segments: inspect_segments(&elf),
-        top_symbols: inspect_symbols(&elf, top),
+        top_symbols,
+        symbols_by_crate,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crate_name_extracts_first_path_segment() {
+        assert_eq!(crate_name("esp_hal::gpio::pin::new"), "esp_hal");
+        assert_eq!(crate_name("demo::work"), "demo");
+        assert_eq!(crate_name("<alloc::string::String>::push"), "alloc");
+        assert_eq!(crate_name("<demo::Foo<T> as demo::Trait>::bar"), "demo");
+        assert_eq!(
+            crate_name("core::ptr::drop_in_place<alloc::vec::Vec<u8>>"),
+            "core"
+        );
+        assert_eq!(
+            crate_name("esp_hal[48180442289d9e11]::gpio::pin"),
+            "esp_hal"
+        );
+        assert_eq!(crate_name("memcpy"), "memcpy");
+        assert_eq!(crate_name("__rust_alloc"), "__rust_alloc");
+        assert_eq!(crate_name(""), "unknown");
+    }
+
+    #[test]
+    fn symbols_by_crate_aggregates_and_sorts_by_total_size() {
+        let symbols = vec![
+            SymbolUsage {
+                name: "demo::a".into(),
+                size: 300,
+                address: 0,
+            },
+            SymbolUsage {
+                name: "esp_hal::b".into(),
+                size: 100,
+                address: 0,
+            },
+            SymbolUsage {
+                name: "<alloc::string::String>::push".into(),
+                size: 50,
+                address: 0,
+            },
+            SymbolUsage {
+                name: "demo::c".into(),
+                size: 200,
+                address: 0,
+            },
+            SymbolUsage {
+                name: "esp_hal::d".into(),
+                size: 450,
+                address: 0,
+            },
+        ];
+        let crates = symbols_by_crate(&symbols);
+        assert_eq!(crates.len(), 3);
+        assert_eq!(crates[0].name, "esp_hal");
+        assert_eq!(crates[0].total_bytes, 550);
+        assert_eq!(crates[0].symbol_count, 2);
+        assert_eq!(crates[1].name, "demo");
+        assert_eq!(crates[1].total_bytes, 500);
+        assert_eq!(crates[1].symbol_count, 2);
+        assert_eq!(crates[2].name, "alloc");
+        assert_eq!(crates[2].total_bytes, 50);
+        assert_eq!(crates[2].symbol_count, 1);
+    }
 
     #[test]
     fn range_containment_checks_bounds_and_overflow() {

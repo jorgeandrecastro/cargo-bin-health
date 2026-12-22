@@ -16,7 +16,7 @@ Version 0.5.0 provides explicit memory profiles for the **RP2040**, **RP2350** a
 
 - **ELF analysis** — inspect sections, symbols, program headers, and binary layout.
 - **Flash and RAM accounting** — estimate allocated memory from ELF sections and linker information.
-- **Function size analysis** — identify the largest functions when symbol information is available.
+- **Function size analysis** — identify the largest functions when symbol information is available, and total function bytes per crate (`elf.symbols_by_crate` in JSON output, computed over all function symbols before the top-N truncation).
 - **Linker memory inspection** — parse linker memory regions and report their capacities and utilization.
 - **Target memory profiles** — use explicit memory models for the RP2350 and ESP32-C3.
 - **Memory alias handling** — account for shared physical memory exposed through multiple linker regions.
@@ -348,6 +348,7 @@ The tool has several deliberate limitations:
 - The RP2350 and ESP32-C3 are the targets validated for the version 0.4 memory profiles.
 - RP2040/RP2350 auto-detection relies on distinctive linker maps (264 KiB / 520 KiB RAM at `0x20000000`, or a region at the SRAM8 base `0x20080000`); ambiguous maps fall back to the Cortex-M/generic profile, so pass `--memory-profile` explicitly in that case.
 - Stripped ELF files may not contain enough symbol information for detailed function-size reporting.
+- Crate attribution (`symbols_by_crate`) is heuristic: it is the first path segment of the demangled function name, so compiler-generated helpers are attributed to the crate named in their path (for example `core::ptr::drop_in_place<...>` counts towards `core`).
 - Dependency diagnostics are heuristic and do not replace a complete dependency audit.
 - Linker garbage collection, enabled features, and build configuration can change the final binary layout.
 - `no_std` detection and related diagnostics are advisory; they do not prove that firmware is suitable for a specific embedded environment.
@@ -355,6 +356,10 @@ The tool has several deliberate limitations:
 Memory estimates are not a substitute for linker map files, hardware documentation, runtime stack/heap instrumentation, or verification of the final flashed image.
 
 ## Version history
+
+### Unreleased
+
+- Added per-crate function-size totals (`symbols_by_crate` in JSON, "Symbols by crate" in human output), aggregated over all function symbols. Attribution is heuristic: the first path segment of the demangled name.
 
 ### v0.5.0
 

@@ -176,6 +176,16 @@ pub fn render(report: &Report, cli: &Cli) -> Result<()> {
         println!("  {:>9} B  {}", symbol.size, symbol.name);
     }
 
+    if !report.elf.symbols_by_crate.is_empty() {
+        println!("\nSymbols by crate:");
+        for crate_usage in report.elf.symbols_by_crate.iter().take(10) {
+            println!(
+                "  {:>9} B  {} ({} symbols)",
+                crate_usage.total_bytes, crate_usage.name, crate_usage.symbol_count
+            );
+        }
+    }
+
     println!("\nDiagnostics:");
     for diagnostic in &report.diagnostics {
         let prefix = match diagnostic.level.as_str() {
@@ -309,6 +319,7 @@ mod tests {
                 sections: vec![],
                 segments: vec![],
                 top_symbols: vec![],
+                symbols_by_crate: vec![],
             },
             profile: generic_profile(),
             memory_map: None,

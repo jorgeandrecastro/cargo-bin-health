@@ -16,6 +16,7 @@ fn elf_with_sections(sections: Vec<SectionUsage>) -> ElfReport {
         sections,
         segments: vec![],
         top_symbols: vec![],
+        symbols_by_crate: vec![],
     }
 }
 

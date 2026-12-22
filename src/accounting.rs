@@ -679,6 +679,7 @@ mod tests {
             sections,
             segments: vec![],
             top_symbols: vec![],
+            symbols_by_crate: vec![],
         }
     }
 
